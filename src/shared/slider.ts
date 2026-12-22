@@ -59,6 +59,9 @@ export class SliderItem extends LitElement {
   @property({ type: Number })
   public max: number = 100;
 
+  @property({ type: Boolean, attribute: "tap-to-set" })
+  public tapToSet: boolean = false;
+
   private _mc?: HammerManager;
 
     @state() controlled: boolean = false;
@@ -79,133 +82,6 @@ export class SliderItem extends LitElement {
   protected firstUpdated(changedProperties: PropertyValues): void {
     super.firstUpdated(changedProperties);
     this.setupListeners();
-  }
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.setupListeners();
-  }
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.destroyListeners();
-  }
-
-  @query("#slider")
-  private slider;
-
-  setupListeners() {
-    if (this.slider && !this._mc) {
-      const threshold = getSliderThreshold(this.slider);
-      this._mc = new Hammer.Manager(this.slider, { touchAction: "pan-y" });
-      this._mc.add(
-        new Hammer.Pan({
-          threshold,
-          direction: Hammer.DIRECTION_ALL,
-          enable: true,
-        })
-      );
-
-      this._mc.add(new Hammer.Tap({ event: "singletap" }));
-
-      let savedValue;
-      this._mc.on("panstart", () => {
-        if (this.disabled) return;
-        this.controlled = true;
-        savedValue = this.value;
-      });
-      this._mc.on("pancancel", () => {
-        if (this.disabled) return;
-        this.controlled = false;
-        this.value = savedValue;
-      });
-      this._mc.on("panmove", (e) => {
-        if (this.disabled) return;
-        const percentage = getPercentageFromEvent(e);
-        this.value = this.percentageToValue(percentage);
-        this.dispatchEvent(
-          new CustomEvent("current-change", {
-            detail: {
-              value: Math.round(this.value / this.step) * this.step,
-            },
-          })
-        );
-      });
-      this._mc.on("panend", (e) => {
-        if (this.disabled) return;
-        this.controlled = false;
-        const percentage = getPercentageFromEvent(e);
-        // Prevent from input releasing on a value that doesn't lie on a step
-        this.value =
-          Math.round(this.percentageToValue(percentage) / this.step) *
-          this.step;
-        this.dispatchEvent(
-          new CustomEvent("current-change", {
-            detail: {
-              value: undefined,
-            },
-          })
-        );
-        this.dispatchEvent(
-          new CustomEvent("change", {
-            detail: {
-              value: this.value,
-            },
-          })
-        );
-      });
-
-      this._mc.on("singletap", (e) => {
-        if (this.disabled) return;
-        const percentage = getPercentageFromEvent(e);
-        // Prevent from input selecting a value that doesn't lie on a step
-        this.value =
-          Math.round(this.percentageToValue(percentage) / this.step) *
-          this.step;
-        this.dispatchEvent(
-          new CustomEvent("change", {
-            detail: {
-              value: this.value,
-            },
-          })
-        );
-      });
-    }
-  }
-
-  destroyListeners() {
-    if (this._mc) {
-      this._mc.destroy();
-      this._mc = undefined;
-    }
-  }
-
-  protected render(): TemplateResult {
-    return html`
-      <div
-        class=${classMap({
-          container: true,
-          inactive: this.inactive || this.disabled,
-          controlled: this.controlled,
-        })}
-      >
-        <div
-          id="slider"
-          class="slider"
-          style=${styleMap({
-            "--value": `${this.valueToPercentage(this.value ?? 0)}`,
-          })}
-        >
-          <div class="slider-track-background"></div>
-          ${this.showActive
-            ? html`<div class="slider-track-active"></div>`
-            : nothing}
-          ${this.showIndicator
-            ? html`<div class="slider-track-indicator"></div>`
-            : nothing}
-        </div>
-      </div>
-    `;
   }
 
     connectedCallback(): void {
@@ -246,7 +122,9 @@ export class SliderItem extends LitElement {
             this._mc.add(new Hammer.Tap({ event: "singletap" }));
 
             let savedValue;
-            let justBeforeMin = this.min + (this.max - this.min) / 100 
+            const getJustBeforeMin = () => this.min + (this.max - this.min) / 100;
+            const roundToStep = (value: number) =>
+                Math.max(Math.min(Math.round(value / this.step) * this.step, this.max), this.min);
 
             let panstartPercentage = 0;
             const getPanTargetValue = (e) => {
@@ -258,7 +136,8 @@ export class SliderItem extends LitElement {
                 let clamped = Math.max(Math.min(savedValue + deltaValue, this.max), this.min);
 
                 // make it easier to hit 1%
-                if (clamped <= justBeforeMin && clamped > this.min) {
+                const justBeforeMin = getJustBeforeMin();
+                if (this.min >= 0 && clamped <= justBeforeMin && clamped > this.min) {
                    return justBeforeMin;
                 }
 
@@ -277,7 +156,7 @@ export class SliderItem extends LitElement {
 
             this._mc.on("panstart", (e) => {
                 if (this.disabled) return;
-                savedValue = this.value || this.min;
+                savedValue = this.value ?? this.min;
                 
                 // switch slider to display controlValue
                 this.controlValue = savedValue
@@ -295,7 +174,7 @@ export class SliderItem extends LitElement {
                 this.value = getPanTargetValue(e)
                 
                 this.controlValue = this.value
-                const discreteValue = Math.round(this.value / this.step) * this.step;
+                const discreteValue = roundToStep(this.value);
                 
                 this.dispatchEvent(
                     new CustomEvent("current-change", {
@@ -306,7 +185,7 @@ export class SliderItem extends LitElement {
                 );
 
                 // don't "preview" value when slider changes to 0
-                const cappedValue = Math.max(discreteValue, justBeforeMin)
+                const cappedValue = this.min < 0 ? discreteValue : Math.max(discreteValue, getJustBeforeMin())
                 throttledChange(cappedValue)
             });
             this._mc.on("panend", (e) => {
@@ -315,7 +194,7 @@ export class SliderItem extends LitElement {
                 const targetValue = getPanTargetValue(e);
                 
                 // Prevent from input releasing on a value that doesn't lie on a step
-                this.value = Math.round(targetValue / this.step) * this.step;
+                this.value = roundToStep(targetValue);
                 
                 this.dispatchEvent(
                     new CustomEvent("current-change", {
@@ -335,10 +214,10 @@ export class SliderItem extends LitElement {
             });
 
             this._mc.on("singletap", (e) => {
-                if (this.disabled) return;
+                if (this.disabled || !this.tapToSet) return;
                 const percentage = getPercentageFromEvent(e);
                 // Prevent from input selecting a value that doesn't lie on a step
-                this.value = Math.round(this.percentageToValue(percentage) / this.step) * this.step;
+                this.value = roundToStep(this.percentageToValue(percentage));
                 this.dispatchEvent(
                     new CustomEvent("change", {
                         detail: {
